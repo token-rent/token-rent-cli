@@ -1,0 +1,70 @@
+name: Release CLI Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            archive: tar.gz
+            ext: ""
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            archive: tar.gz
+            ext: ""
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            ext: ""
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+            ext: ".exe"
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build consumer-cli and provider-cli
+        run: cargo build --release --target ${{ matrix.target }} -p consumer-cli -p provider-cli
+
+      - name: Package artifacts (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/consumer-cli dist/
+          cp target/${{ matrix.target }}/release/provider-cli dist/
+          tar -czf token-rent-cli-${{ matrix.target }}.tar.gz -C dist consumer-cli provider-cli
+
+      - name: Package artifacts (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/consumer-cli.exe dist/
+          Copy-Item target/${{ matrix.target }}/release/provider-cli.exe dist/
+          Compress-Archive -Path dist/* -DestinationPath token-rent-cli-${{ matrix.target }}.zip
+
+      - name: Upload Release Asset
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            token-rent-cli-${{ matrix.target }}.tar.gz
+            token-rent-cli-${{ matrix.target }}.zip
