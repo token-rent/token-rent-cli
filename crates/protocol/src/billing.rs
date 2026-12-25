@@ -153,6 +153,12 @@ pub fn default_pricing(model: &str) -> ModelPricing {
             cache_read_per_million_micro_usd: 250_000,
             output_per_million_micro_usd: 10_000_000,
         }
+    } else if m.contains("antigravity") || m.contains("agy") || m.contains("gemini") {
+        ModelPricing {
+            input_per_million_micro_usd: 1_250_000,
+            cache_read_per_million_micro_usd: 125_000,
+            output_per_million_micro_usd: 10_000_000,
+        }
     } else {
         // Fallback conservative coding model baseline
         ModelPricing {

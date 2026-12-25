@@ -51,8 +51,8 @@ enum Commands {
         #[arg(long, env = "PROVIDER_ID", default_value = "provider-local-1")]
         provider_id: String,
 
-        /// Enabled backends (comma-separated: claude,codex,opencode)
-        #[arg(long, value_delimiter = ',', default_value = "claude,codex,opencode")]
+        /// Enabled backends (comma-separated: claude,codex,opencode,antigravity)
+        #[arg(long, value_delimiter = ',', default_value = "claude,codex,opencode,antigravity")]
         backends: Vec<String>,
 
         /// Maximum concurrent local CLI processes (keeps local CPU/RAM low)
@@ -84,6 +84,7 @@ fn parse_backends(raw: &[String]) -> Vec<AgentBackend> {
             "claude" => Some(AgentBackend::Claude),
             "codex" => Some(AgentBackend::Codex),
             "opencode" => Some(AgentBackend::OpenCode),
+            "antigravity" | "agy" => Some(AgentBackend::Antigravity),
             other => {
                 warn!("ignoring unknown backend: {other}");
                 None
@@ -243,6 +244,7 @@ async fn run_serve(
                             "claude-sonnet-4".into(),
                             "codex".into(),
                             "opencode".into(),
+                            "antigravity".into(),
                         ],
                         max_concurrency,
                     },

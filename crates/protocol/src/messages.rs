@@ -10,6 +10,7 @@ pub enum AgentBackend {
     Claude,
     Codex,
     OpenCode,
+    Antigravity,
 }
 
 /// Capabilities advertised by a provider when connecting to the Hub.

@@ -116,5 +116,10 @@ fn build_command(
             cmd.arg("run").arg("--model").arg(model).arg(prompt);
             cmd
         }
+        AgentBackend::Antigravity => {
+            let mut cmd = Command::new("agy");
+            cmd.arg("-p").arg(prompt);
+            cmd
+        }
     }
 }
