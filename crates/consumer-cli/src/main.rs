@@ -75,7 +75,9 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Start local HTTP proxy for Coding Agents (auto-allocates or reuses tenant_id)
+    /// Authenticate in the browser and automatically receive api_key + tenant_id
+    Login,
+    /// Start local HTTP proxy for Coding Agents (auto-runs browser login if not authenticated)
     Serve {
         /// Local address to bind the HTTP proxy
         #[arg(long, default_value = "127.0.0.1:8787")]
@@ -112,6 +114,87 @@ struct AppState {
     hub_url: String,
     api_key: String,
     tenant_id: String,
+}
+
+fn open_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+}
+
+async fn run_browser_login(
+    client: &Client,
+    base: &str,
+    requested_tenant: Option<&str>,
+) -> Result<(String, String), String> {
+    let start_resp = client
+        .post(format!("{base}/v1/cli-auth/start"))
+        .json(&serde_json::json!({ "tenant_id": requested_tenant }))
+        .send()
+        .await
+        .map_err(|e| format!("failed to start CLI auth: {e}"))?;
+
+    if !start_resp.status().is_success() {
+        return Err(format!(
+            "CLI auth start failed ({}): {}",
+            start_resp.status(),
+            start_resp.text().await.unwrap_or_default()
+        ));
+    }
+
+    let start_json: serde_json::Value = start_resp
+        .json()
+        .await
+        .map_err(|e| format!("invalid auth start json: {e}"))?;
+    let device_code = start_json["device_code"]
+        .as_str()
+        .ok_or("missing device_code")?
+        .to_string();
+    let user_code = start_json["user_code"].as_str().unwrap_or("-");
+    let verify_url = start_json["verify_url"]
+        .as_str()
+        .ok_or("missing verify_url")?;
+
+    println!("=== Token Rent CLI Browser Authorization ===");
+    println!("Code : {user_code}");
+    println!("URL  : {verify_url}");
+    println!("Opening browser... Please log in and click 'Approve' on the web page.");
+    open_browser(verify_url);
+
+    for _ in 0..300 {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let poll_resp = client
+            .get(format!("{base}/v1/cli-auth/poll?device_code={device_code}"))
+            .send()
+            .await;
+        let Ok(resp) = poll_resp else { continue };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let v: serde_json::Value = resp.json().await.unwrap_or_default();
+        match v["status"].as_str() {
+            Some("approved") => {
+                let api_key = v["api_key"]
+                    .as_str()
+                    .ok_or("missing api_key in approval")?
+                    .to_string();
+                let tenant_id = v["tenant_id"]
+                    .as_str()
+                    .ok_or("missing tenant_id in approval")?
+                    .to_string();
+                println!("Authorized! Assigned tenant_id = {tenant_id}");
+                return Ok((api_key, tenant_id));
+            }
+            Some("expired") => return Err("Authorization code expired. Please retry.".into()),
+            _ => {}
+        }
+    }
+    Err("Authorization timed out.".into())
 }
 
 fn fmt_usd(micro: i64) -> String {
@@ -191,18 +274,47 @@ async fn main() {
         return;
     }
 
-    if api_key.is_empty() && !matches!(cli.command, Commands::Estimate { .. }) {
-        eprintln!("Error: --api-key (or CONSUMER_API_KEY / ~/.token-rent/consumer.json) is required.");
+    let client = Client::new();
+
+    if matches!(cli.command, Commands::Login) {
+        let requested = cli.tenant_id.as_deref().or(cfg.tenant_id.as_deref());
+        match run_browser_login(&client, &hub_url, requested).await {
+            Ok((new_key, new_tid)) => {
+                cfg.hub_url = Some(hub_url);
+                cfg.api_key = Some(new_key);
+                cfg.tenant_id = Some(new_tid);
+                save_config(&cfg);
+                println!("Saved credentials to {}", config_path().display());
+            }
+            Err(e) => {
+                eprintln!("Login failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if api_key.is_empty() && !matches!(cli.command, Commands::Estimate { .. } | Commands::Serve { .. }) {
+        eprintln!("Not logged in. Run `consumer-cli login` first.");
         std::process::exit(1);
     }
 
-    let client = Client::new();
-
     match cli.command {
-        Commands::Config => unreachable!(),
+        Commands::Config | Commands::Login => unreachable!(),
         Commands::Serve { listen } => {
             let requested = cli.tenant_id.as_deref().or(cfg.tenant_id.as_deref());
-            let tenant_id = resolve_tenant(&client, &hub_url, &api_key, requested).await;
+            let (api_key, tenant_id) = if api_key.is_empty() {
+                match run_browser_login(&client, &hub_url, requested).await {
+                    Ok((k, t)) => (k, t),
+                    Err(e) => {
+                        eprintln!("Browser authorization failed: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                let tid = resolve_tenant(&client, &hub_url, &api_key, requested).await;
+                (api_key, tid)
+            };
 
             // Persist hub_url, api_key, and tenant_id locally for future runs
             cfg.hub_url = Some(hub_url.clone());
